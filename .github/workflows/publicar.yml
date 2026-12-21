@@ -23,13 +23,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publicar:
+  procesar:
     # Si lo dispara un Issue, solo se acepta el que crea el dueño del repositorio y cuyo título empieza por CORTE
     if: github.event_name != 'issues' || (github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, 'CORTE'))
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    outputs:
+      ok: ${{ steps.proc.outputs.ok || 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -40,8 +39,19 @@ jobs:
           CUERPO: ${{ github.event.issue.body }}
         run: python process.py
 
+      - name: Responder en el Issue y cerrarlo
+        if: always() && github.event_name == 'issues'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUM: ${{ github.event.issue.number }}
+        run: |
+          [ -f resumen.md ] || echo "❌ No se publicó: el proceso falló antes de validar. Revisa la pestaña Actions." > resumen.md
+          gh issue comment "$NUM" --body-file resumen.md
+          gh issue close "$NUM"
+
       - name: Guardar historial
-        if: github.event_name != 'issues' || steps.proc.outputs.ok == 'true'
+        if: steps.proc.outputs.ok != 'false'
         run: |
           git config user.name "tablero-bot"
           git config user.email "tablero-bot@users.noreply.github.com"
@@ -49,28 +59,37 @@ jobs:
           git diff --cached --quiet || (git commit -m "Corte ${{ steps.proc.outputs.fecha }}" && git push)
 
       - name: Armar tablero
-        if: github.event_name != 'issues' || steps.proc.outputs.ok == 'true'
+        if: steps.proc.outputs.ok != 'false'
         run: python build.py
 
       - uses: actions/configure-pages@v5
-        if: github.event_name != 'issues' || steps.proc.outputs.ok == 'true'
+        if: steps.proc.outputs.ok != 'false'
 
       - uses: actions/upload-pages-artifact@v3
-        if: github.event_name != 'issues' || steps.proc.outputs.ok == 'true'
+        if: steps.proc.outputs.ok != 'false'
         with:
           path: _site
 
+  desplegar:
+    needs: procesar
+    if: needs.procesar.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - name: Publicar
         id: deploy
-        if: github.event_name != 'issues' || steps.proc.outputs.ok == 'true'
         uses: actions/deploy-pages@v4
 
-      - name: Responder en el Issue y cerrarlo
-        if: always() && github.event_name == 'issues'
+  avisar_fallo:
+    needs: [procesar, desplegar]
+    if: always() && github.event_name == 'issues' && needs.desplegar.result == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Avisar en el Issue
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           NUM: ${{ github.event.issue.number }}
-        run: |
-          [ -f resumen.md ] || echo "❌ No se publicó: el proceso falló antes de validar. Revisa la pestaña Actions." > resumen.md
-          gh issue comment "$NUM" --body-file resumen.md
-          gh issue close "$NUM"
+        run: gh issue comment "$NUM" --body "⚠️ El corte quedó validado y guardado, pero la publicación del sitio falló. Revisa la pestaña Actions."
