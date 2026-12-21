@@ -39,6 +39,27 @@ def hechas(corte, k, i):
     return ok, ap
 
 
+def titulo_del_issue():
+    ruta = os.environ.get("GITHUB_EVENT_PATH")
+    if ruta and os.path.exists(ruta):
+        try:
+            return json.loads(open(ruta, encoding="utf-8").read()).get("issue", {}).get("title", "") or ""
+        except Exception:
+            return ""
+    return os.environ.get("TITULO", "")
+
+
+def fecha_del_nombre(titulo):
+    """Busca un grupo de EXACTAMENTE 8 dígitos (DDMMAAAA) en el título. Si no hay, devuelve None."""
+    m = re.search(r"(?<!\d)(\d{2})(\d{2})(\d{4})(?!\d)", titulo)
+    if not m:
+        return None
+    try:
+        return datetime.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    except ValueError:
+        return None
+
+
 cuerpo = os.environ.get("CUERPO", "")
 a, b = cuerpo.find("{"), cuerpo.rfind("}")
 if a < 0 or b < 0:
@@ -66,6 +87,20 @@ except Exception as e:
 
 if f > datetime.date.today() + datetime.timedelta(days=1):
     terminar(False, [f"❌ **No se publicó.** La fecha de corte {fecha} está en el futuro."])
+
+# La fecha escrita en el nombre del archivo debe coincidir con la fecha que trae el Excel por dentro.
+titulo = titulo_del_issue()
+f_nombre = fecha_del_nombre(titulo)
+aviso_nombre = None
+if f_nombre is not None and f_nombre != f:
+    terminar(False, [
+        "❌ **No se publicó.** La fecha del nombre del archivo no coincide con la fecha que trae el Excel por dentro:",
+        f"- Nombre del archivo: **{f_nombre.strftime('%d/%m/%Y')}**",
+        f"- Dentro del Excel: **{f.strftime('%d/%m/%Y')}**",
+        "- Probablemente es una copia que todavía no se actualizó con los datos del día. Revisa el archivo y vuelve a cargarlo.",
+    ], fecha)
+if f_nombre is None and titulo.strip().upper() != "CORTE":
+    aviso_nombre = "No pude verificar la fecha del nombre del archivo (no trae 8 dígitos DDMMAAAA); se usó la fecha que trae el Excel por dentro."
 
 for k, n in ESPERADAS.items():
     if len(corte[k]) != n:
@@ -98,6 +133,8 @@ L += [
     f"- Tendido de conductores: **{hechas(corte, 'te', 2)[0]}/142**",
 ]
 avisos = []
+if aviso_nombre:
+    avisos.append(aviso_nombre)
 if anterior:
     cambios = []
     for k in ("oc", "mo", "te"):
